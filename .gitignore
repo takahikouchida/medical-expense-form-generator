@@ -1,0 +1,12 @@
+# secrets
+.env
+
+# input/output (PII / generated)
+receipts/
+output/
+debug/
+
+# python
+__pycache__/
+*.pyc
+.venv/
