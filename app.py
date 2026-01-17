@@ -112,18 +112,14 @@ def image_to_data_uri(path: Path) -> str:
 
 
 def extract_output_text(res: dict) -> str:
-    # Responses APIの典型: output -> content -> output_text
     for o in res.get("output", []):
         for c in o.get("content", []):
             if c.get("type") == "output_text" and isinstance(c.get("text"), str):
                 return c["text"]
-
-    # フォールバック（互換）
     for o in res.get("output", []):
         for c in o.get("content", []):
             if isinstance(c.get("text"), str):
                 return c["text"]
-
     raise RuntimeError("No output_text in response")
 
 
@@ -160,32 +156,25 @@ def normalize_date(val) -> Optional[str]:
         return None
     s = str(val).strip()
 
-    # 1) 西暦
+    # 西暦
     m = re.search(r"(\d{4})\s*[\/\.\-年]\s*(\d{1,2})\s*[\/\.\-月]\s*(\d{1,2})\s*日?", s)
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         return f"{y:04d}-{mo:02d}-{d:02d}"
 
-    # 2) 令和 明示
+    # 令和 明示
     m = re.search(r"令和\s*(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", s)
-    if m:
-        ry, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        y = 2018 + ry  # 令和1=2019
-        return f"{y:04d}-{mo:02d}-{d:02d}"
-
-    # 3) R7/12/17 or R7.12.17
-    m = re.search(r"\bR\s*(\d{1,2})\s*[\/\.\-]\s*(\d{1,2})\s*[\/\.\-]\s*(\d{1,2})\b", s, re.IGNORECASE)
     if m:
         ry, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         y = 2018 + ry
         return f"{y:04d}-{mo:02d}-{d:02d}"
 
-#     # 4) 令和省略: "7年12月17日"
-#     m = re.search(r"(^|[^0-9])(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", s)
-#     if m:
-#         ry, mo, d = int(m.group(2)), int(m.group(3)), int(m.group(4))
-#         y = 2018 + ry
-#         return f"{y:04d}-{mo:02d}-{d:02d}"
+    # R7/12/17
+    m = re.search(r"\bR\s*(\d{1,2})\s*[\/\.\-]\s*(\d{1,2})\s*[\/\.\-]\s*(\d{1,2})\b", s, re.IGNORECASE)
+    if m:
+        ry, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        y = 2018 + ry
+        return f"{y:04d}-{mo:02d}-{d:02d}"
 
     return None
 
@@ -207,23 +196,18 @@ def validate_payment_date(date_str: Optional[str]) -> Tuple[Optional[str], Optio
 
     return date_str, None
 
+
 def fix_year_if_out_of_range(date_str: Optional[str], evidence: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """
-    まず validate し、実行年/前年以外なら「和暦(令和)の省略だった」と推測して補正を試す。
-    それでもダメなら None と理由を返す。
-    """
     ok, reason = validate_payment_date(date_str)
     if ok:
         return ok, None
 
-    # 年がレンジ外なら、evidence から "7年12月17日" のような形式を拾って令和換算してみる
     if evidence:
         s = str(evidence).strip()
         m = re.search(r"(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", s)
         if m:
             ry, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            # 令和換算
-            y = 2018 + ry
+            y = 2018 + ry  # 令和換算
             candidate = f"{y:04d}-{mo:02d}-{d:02d}"
             ok2, reason2 = validate_payment_date(candidate)
             if ok2:
@@ -232,20 +216,28 @@ def fix_year_if_out_of_range(date_str: Optional[str], evidence: Optional[str]) -
     return None, reason
 
 
+# ★★★ ここが変更点：初期は空欄（False）にして、根拠がある時だけ True にする
 def decide_flags(name: Optional[str], keywords: list[str]) -> Tuple[bool, bool]:
-    kw = set(keywords or [])
-    is_medicine = bool(kw & MEDICINE_HINTS)
-    is_treatment = bool(kw & TREATMENT_HINTS)
+    kw = set([k for k in (keywords or []) if isinstance(k, str)])
 
-    if name:
-        if "薬局" in name or "調剤" in name:
-            is_medicine = True
-        if any(x in name for x in ["病院", "医院", "クリニック", "診療所", "歯科"]):
-            is_treatment = True
+    is_medicine = False
+    is_treatment = False
 
-    if not is_medicine and not is_treatment:
+    # キーワードで明確に判定できたときだけ立てる
+    if kw & MEDICINE_HINTS:
+        is_medicine = True
+    if kw & TREATMENT_HINTS:
         is_treatment = True
 
+    # 名称補助も「明確な語」だけで立てる（デフォルトTrueは禁止）
+    if isinstance(name, str):
+        n = name.strip()
+        if "薬局" in n or "調剤" in n:
+            is_medicine = True
+        if any(x in n for x in ["病院", "医院", "クリニック", "診療所", "歯科"]):
+            is_treatment = True
+
+    # どちらも分からないなら、両方 False（=空欄）
     return is_treatment, is_medicine
 
 
@@ -256,15 +248,10 @@ def autosize_columns(ws):
 
 
 def make_output_path(output_dir: Path) -> Path:
-    """
-    medical_expense_form_YYYYmmdd-HHMMSS.xlsx の形式で保存。
-    同一秒に衝突した場合だけ _2, _3... を付ける。
-    """
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = output_dir / f"medical_expense_form_{ts}.xlsx"
     if not base.exists():
         return base
-
     i = 2
     while True:
         p = output_dir / f"medical_expense_form_{ts}_{i}.xlsx"
@@ -275,9 +262,6 @@ def make_output_path(output_dir: Path) -> Path:
 
 def save_debug(kind: str, img_name: str, payload: Optional[dict],
                status: Optional[int], http_text: Optional[str], model_text: Optional[str]):
-    """
-    DEBUG=1 のときだけ debug/ に保存
-    """
     if not DEBUG:
         return
 
@@ -323,33 +307,28 @@ def call_openai(api_key: str, data_uri: str, img_name: str) -> dict:
         "max_output_tokens": 400,
     }
 
-    # --- HTTP request ---
     try:
         r = requests.post(API_URL, headers=headers, json=payload, timeout=90)
     except Exception as e:
         save_debug("request_error", img_name, payload, None, str(e), None)
         raise
 
-    # --- HTTP error ---
     if r.status_code >= 400:
         save_debug("http_error", img_name, payload, r.status_code, r.text, None)
         raise RuntimeError(f"OpenAI HTTP {r.status_code}: {r.text[:200]}")
 
-    # --- response JSON parse ---
     try:
         res = r.json()
     except Exception:
         save_debug("response_not_json", img_name, payload, r.status_code, r.text, None)
         raise RuntimeError("OpenAI response is not JSON")
 
-    # --- model text extract ---
     try:
         model_text = extract_output_text(res)
     except Exception as e:
         save_debug("no_output_text", img_name, payload, r.status_code, r.text, None)
         raise RuntimeError(f"extract_output_text failed: {e}")
 
-    # --- decode model JSON ---
     try:
         return safe_json_decode(model_text)
     except Exception as e:
@@ -396,8 +375,8 @@ def main():
 
         issues = []
         patient = inst = amount = pay_date = None
-        is_treat = True
-        is_med = False
+        is_treat = False   # ★変更：デフォルト空欄
+        is_med = False     # ★変更：デフォルト空欄
 
         try:
             result = call_openai(api_key, image_to_data_uri(img), img.name)
@@ -407,11 +386,7 @@ def main():
             amount = normalize_amount(result.get("total_paid_yen"))
 
             evi = result.get("payment_date_evidence")
-
-            # 1) まず model の payment_date を優先（ただし後で補正する）
             pay_date_raw = normalize_date(result.get("payment_date")) or normalize_date(evi)
-
-            # 2) 実行年/前年以外なら、evidence から令和推測で補正を試す
             pay_date, date_issue = fix_year_if_out_of_range(pay_date_raw, evi)
             if date_issue:
                 issues.append(date_issue)
@@ -436,8 +411,8 @@ def main():
 
         ws.append([
             idx, patient, inst,
-            "該当する" if is_treat else "",
-            "該当する" if is_med else "",
+            "該当する" if is_treat else "",   # ★空欄になる
+            "該当する" if is_med else "",     # ★空欄になる
             "", "", amount, "", pay_date,
             img.name, ", ".join(issues)
         ])
